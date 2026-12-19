@@ -31,10 +31,13 @@
 #include "archive.h"
 #include "wdlg.h"
 #include "farsc.h"             /* the resource file's trees (rsc/mkrsc.py) */
+#ifndef PCGEM
+#include "rexxst.h"            /* the STREX port, FARCHIVE.1 */
+#endif
 
 #undef APPNAME
 #define APPNAME "FArchive"
-#define FA_VERSION "1.6.1"          /* as the binaries say */
+#define FA_VERSION "1.7.0"          /* as the binaries say */
 
 #ifndef VA_START
 #define VA_START      0x4711
@@ -1101,6 +1104,9 @@ static TASK *tasks;
 static int  tn, tcap, tpos;                  /* count, room, next to do   */
 static int  n_ok, n_fail, n_skip, n_ren, n_tfail;
 static char first_err[90];
+#ifndef PCGEM
+static void fa_rexx_done(void);         /* a batch is over: scripts answered */
+#endif
 static int  running, cancelling, finished;
 static int  want_next;
 static JOB *cur;
@@ -1464,6 +1470,9 @@ static void finish_all(void)
     running = 0;
     finished = 1;
     cur = 0;
+#ifndef PCGEM
+    fa_rexx_done();
+#endif
     if (only_lists && !cancelling && !n_tfail) {
         /* just reading archives: no report, no dialog to close */
         dlg_close();
@@ -3576,6 +3585,127 @@ static int lw_message(short *msg)
     return 1;
 }
 
+/* ------------------------------------------------------------ STREX */
+
+/* The STREX port, FARCHIVE.1 (STREX is the Atari's ARexx): scripts
+ * extract archives, make them and list them.  Extracting and adding are
+ * tasks like any other, done in the background worker under MiNT; the
+ * script's command is answered when the batch is over (rxs_defer), with
+ * "done failed skipped renamed".  Without REXXD (MiNT, MagiC, Geneva)
+ * there is no port.  Not in the PC GEM version. */
+#ifndef PCGEM
+static RxsPort *fa_port;
+static void *fa_wait[RXS_MAXDEFER];
+static int fa_nwait, fa_coop;
+static char fa_last[140];
+
+static void fa_rexx_done(void)
+{
+    int i, bad = n_fail + n_tfail;
+    sprintf(fa_last, "%d %d %d %d%s%s", n_ok, bad, n_skip, n_ren, first_err[0] ? " " : "", first_err);
+    for (i = 0; i < fa_nwait; i++)
+        rxs_reply(fa_port, fa_wait[i], cancelling ? RXS_RC_WARN : bad ? RXS_RC_ERROR : 0, fa_last, -1);
+    fa_nwait = 0;
+}
+
+static char *fa_word(char **p)
+{
+    char *s = *p, *w;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) { *p = s; return NULL; }
+    if (*s == '"' || *s == '\'') {
+        char q = *s++;
+        w = s;
+        while (*s && *s != q) s++;
+    } else {
+        w = s;
+        while (*s && *s != ' ' && *s != '\t') s++;
+    }
+    if (*s) *s++ = 0;
+    *p = s;
+    return w;
+}
+
+/* start the batch and hold the script's command until it is over */
+static long fa_go(RxsResult *res)
+{
+    void *t;
+    begin();
+    t = rxs_defer(res);
+    if (!t || fa_nwait >= RXS_MAXDEFER) return 0;   /* answer now */
+    fa_wait[fa_nwait++] = t;
+    return RXS_DEFERRED;
+}
+
+static long fa_command(void *user, char *line, RxsResult *res)
+{
+    char *p = line, *cmd = fa_word(&p), *arg;
+    int i;
+    (void)user;
+    if (!cmd) return RXS_RC_WARN;
+    for (i = 0; cmd[i]; i++) if (cmd[i] >= 'a' && cmd[i] <= 'z') cmd[i] -= 32;
+
+    if (!strcmp(cmd, "VERSION")) { rxs_set_result(res, "FArchive " FA_VERSION, -1); return 0; }
+    if (!strcmp(cmd, "QUIT")) { quitting = 1; return 0; }
+    if (!strcmp(cmd, "LASTRESULT")) { rxs_set_result(res, fa_last, -1); return 0; }
+    if (!strcmp(cmd, "LIST")) {                 /* members, one a line: "size name" */
+        ARCH a;
+        char *o;
+        long n = 0, cap;
+        arg = fa_word(&p);
+        if (!arg || !exists(arg) || !arch_open(&a, arg)) return RXS_RC_ERROR;
+        cap = a.n * 270L + 1;
+        o = malloc(cap);
+        if (!o) { arch_close(&a); return RXS_RC_ERROR; }
+        o[0] = 0;
+        for (i = 0; i < a.n; i++)
+            n += sprintf(o + n, "%s%ld %s", i ? "\n" : "", a.e[i].usize, a.e[i].name);
+        arch_close(&a);
+        rxs_set_result(res, o, n);
+        free(o);
+        return 0;
+    }
+    if (!strcmp(cmd, "EXTRACT")) {              /* EXTRACT archive [folder] */
+        TASK *t;
+        char *dest;
+        arg = fa_word(&p);
+        dest = fa_word(&p);
+        if (!arg || !exists(arg)) return RXS_RC_ERROR;
+        if (!dest && !cs.dest[0]) return RXS_RC_ERROR;  /* no folder set either */
+        t = task_new(OP_ARC_EXTRACT, arg);
+        if (!t) return RXS_RC_ERROR;
+        t->afmt = AF_NONE;
+        if (dest) {
+            size_t n = strlen(dest);
+            if (n > 250) { tn--; return RXS_RC_ERROR; }
+            strcpy(t->out, dest);
+            if (n && dest[n - 1] != '\\' && dest[n - 1] != '/') strcat(t->out, "\\");
+        } else
+            extract_dest(arg, t->out);
+        return fa_go(res);
+    }
+    if (!strcmp(cmd, "CREATE") || !strcmp(cmd, "ADD")) {   /* archive file [file...] */
+        char *names[64];
+        int n = 0, fmt;
+        arg = fa_word(&p);
+        if (!arg) return RXS_RC_ERROR;
+        fmt = af_from_name(arg);
+        if (fmt == AF_NONE) return RXS_RC_ERROR;          /* .ZIP .LZH .ZOO .ARC .LZX .TAR .TGZ .GZ */
+        while (n < 64 && (names[n] = fa_word(&p)) != NULL) {
+            if (!exists(names[n])) return RXS_RC_ERROR;
+            n++;
+        }
+        if (!n) return RXS_RC_ERROR;
+        if (cmd[0] == 'C' && exists(arg)) Fdelete(arg);   /* a new archive */
+        i = tn;
+        queue_add(arg, fmt, names, n, NULL);
+        if (tn == i) return RXS_RC_ERROR;
+        return fa_go(res);
+    }
+    return RXS_RC_FATAL;
+}
+#endif
+
 static void message(short *msg)
 {
     GRECT *r = (GRECT *)&msg[4];
@@ -3583,6 +3713,11 @@ static void message(short *msg)
     if (msg[0] != WM_REDRAW)
         dbg("message %04x from %d: %d %d %d %d %d", (unsigned short)msg[0], msg[1],
             msg[3], msg[4], msg[5], msg[6], msg[7]);
+#ifndef PCGEM
+    /* STREX first (msg[3] isn't a window); in a cooperative job, later */
+    if (fa_port && (fa_coop ? rxs_message_later(fa_port, msg) : rxs_message(fa_port, msg)))
+        return;
+#endif
     if (wd_message(msg))                     /* dialogs and alerts in windows */
         return;
     if (lw_message(msg))                     /* the 8.3 list */
@@ -5090,7 +5225,13 @@ int gui_coop_poll(void)
     if (in)
         return 0;
     in = 1;
+#ifndef PCGEM
+    fa_coop = 1;
+#endif
     events(0L, 1);
+#ifndef PCGEM
+    fa_coop = 0;
+#endif
     if (quitting && cur && !cur->cancel)
         job_cancel(cur);                     /* Quit during a TOS job */
     job_poll();
@@ -5189,6 +5330,9 @@ int main(int argc, char **argv)
         shel_write(9, 1, 0, 0L, 0L);          /* AP_TERM */
     if (_AESnumapps != 1 || _AESversion >= 0x0400)
         menu_register(ap_id, "  FArchive");
+#ifndef PCGEM
+    fa_port = rxs_open("FARCHIVE", (short)ap_id, fa_command, NULL);   /* FARCHIVE.1 */
+#endif
 
     if (!rsc_open("FARCHIVE", LANG_EN)) {
         form_alert(1, "[3][FArchive: FARCHIVE.RSC|is missing.][ Quit ]");
@@ -5215,7 +5359,12 @@ int main(int argc, char **argv)
     }
 
     while (!quitting) {
+#ifndef PCGEM
+        events(rxs_pending(fa_port) ? 0L : job_any_active() || want_next ? 100L : 400L, 0);
+        rxs_idle(fa_port);
+#else
         events(job_any_active() || want_next ? 100L : 400L, 0);
+#endif
         job_poll();
         if (want_next)
             start_next();
@@ -5224,6 +5373,9 @@ int main(int argc, char **argv)
             start_next();
     }
 
+#ifndef PCGEM
+    rxs_close(fa_port);                      /* scripts still waiting: answered */
+#endif
     if (cur)
         job_cancel(cur);
     job_kill_all();

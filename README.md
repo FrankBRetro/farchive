@@ -105,6 +105,31 @@ A GZ file holds a single file; use TAR.GZ for more. Adding to an archive
 writes a new one next to it (`FARC$$$$.TMP`) and then replaces it, so
 there must be room for both.
 
+## STREX scripting
+
+FArchive has a STREX port, `FARCHIVE.1` (STREX is the Atari's ARexx), when
+STREX's `REXXD.PRG` runs under MiNT (MultiTOS, XaAES), MagiC or Geneva; on
+plain TOS it runs as before, and `STREX=OFF` in the environment turns the
+port off anywhere. Not in the PC GEM version.
+
+Extracting and adding are tasks like those you start with the mouse, done
+in the background worker: the script's command is answered when the batch
+is over, with RESULT `"done failed skipped renamed"` (and the first error,
+if any). Return codes are ARexx's: 0 done, 5 cancelled or not possible
+now, 10 failed, 20 unknown command.
+
+| Command | What it does |
+|---|---|
+| `EXTRACT archive [folder]` | extracts it into the folder (or as the settings say, when no folder is given) |
+| `CREATE archive file...` | a new archive of those files and folders; the format from the name: `.ZIP .LZH .ZOO .ARC .LZX .TAR .TGZ .GZ` |
+| `ADD archive file...` | adds them (a new archive if there is none) |
+| `LIST archive` | RESULT: the members, one a line: `size name` |
+| `LASTRESULT` | the last batch's `"done failed skipped renamed [first error]"` |
+| `VERSION`, `QUIT` | |
+
+`strex/FABACKUP.REX` packs files into a ZIP, lists it and checks it by
+extracting it into a test folder.
+
 ## PC GEM
 
 `pcgem/FARCHIVE.APP` is FArchive for PC GEM (FreeGEM / OpenGEM on DOS): a

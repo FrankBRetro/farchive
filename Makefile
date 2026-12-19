@@ -41,9 +41,9 @@ DIR_cf    = /cf
 # shared by the program and its background worker
 CORE = jobcore.c util.c arcjob.c archive.c arcfmt.c arcfs.c arcio.c codecs.c \
        deflate.c inflate.c lzh.c lzw.c lzx.c
-GUI  = farchive.c job.c wdlg.c
+GUI  = farchive.c job.c wdlg.c rxsdk.c
 HDRS = src/fview.h src/gemui.h src/job.h src/doc.h src/arcio.h src/archive.h \
-       src/arcint.h src/deflate.h src/wdlg.h src/farsc.h
+       src/arcint.h src/deflate.h src/wdlg.h src/farsc.h src/rexxst.h
 # the resource files (rsc/mkrsc.py from rsc/lang/*.txt), next to each program
 RSCS = $(notdir $(wildcard rsc/*.rsc))
 
