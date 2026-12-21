@@ -1,4 +1,4 @@
-# FArchive 1.7.0 — GEM archiver for TOS, MultiTOS, MiNT and PC GEM
+# FArchive 1.8.0 — GEM archiver for TOS, MultiTOS, MiNT and PC GEM
 
 `farchive.prg` extracts and makes archives in **ZIP, LHA (.LZH), ZOO, ARC,
 LZX, TAR, TAR.GZ (.TGZ) and GZ**. It works like FConv: it starts as an

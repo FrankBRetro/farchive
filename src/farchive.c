@@ -37,7 +37,7 @@
 
 #undef APPNAME
 #define APPNAME "FArchive"
-#define FA_VERSION "1.7.0"          /* as the binaries say */
+#define FA_VERSION "1.8.0"          /* as the binaries say */
 
 #ifndef VA_START
 #define VA_START      0x4711
