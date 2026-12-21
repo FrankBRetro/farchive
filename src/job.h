@@ -51,7 +51,8 @@ typedef struct {
     char  into[128];             /* add: into this folder in the archive  */
 } JOBREQ;
 enum { AJ_REPLACE = 1, AJ_RENAME83 = 2, AJ_SUBDIRS = 4, AJ_PATHS = 8, AJ_FAST = 16, AJ_BEST = 32,
-       AJ_NOMAC = 64 };
+       AJ_NOMAC = 64,
+       AJ_DELMAC = 128 };        /* OP_ARC_DELETE: macOS's own files, no list */
 
 typedef struct JOB {
     JOBREQ q;

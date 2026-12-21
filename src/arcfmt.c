@@ -227,6 +227,35 @@ int zip_copy(AW *w, FILE *of, const AENT *e)
         len += fread(s, 1, 4, of) == 4 && g32(s) == 0x08074B50UL ? 16 : 12;
     }
     n.hdr = aw_tell(w);
+    if (w->o && w->o->delmac) {
+        /* Mac files going: so do the owner and times macOS's zip put in
+           this member's local header (its extra field; not a ZIP64 one) */
+        u8 h[30], x[4];
+        long nx, p, ze;
+        fseek(of, e->hdr, SEEK_SET);
+        if (fread(h, 1, 30, of) != 30)
+            return E_FORMAT;
+        nx = e->hdr + 30 + (long)g16(h + 26);
+        ze = nx + (long)g16(h + 28);
+        for (p = nx; p + 4 <= ze; p += 4 + (long)g16(x + 2)) {
+            fseek(of, p, SEEK_SET);
+            if (fread(x, 1, 4, of) != 4)
+                return E_FORMAT;
+            if (g16(x) == 1)
+                break;
+        }
+        if (ze > nx && p + 4 > ze) {
+            p16(h + 28, 0);
+            if ((err = aw_write(w, h, 30)) != E_OK ||
+                (err = aw_copy(w, of, e->hdr + 30, nx - e->hdr - 30)) != E_OK ||
+                (err = aw_copy(w, of, ze, len - (ze - e->hdr))) != E_OK)
+                return err;
+            if (e->dir)
+                strcat(n.name, "/");
+            out_ent(w, &n);
+            return E_OK;
+        }
+    }
     if ((nn = ar_newname(w->o, e->name, nb)) != 0) {
         /* a new name: the local header with it, the rest as it was */
         u8 h[30];
@@ -1085,6 +1114,146 @@ int lzx_copy(AW *w, FILE *of, const ARCH *a, int i, int n)
         if (!err)
             out_ent(w, &ne);
     }
+    return err;
+}
+
+/* unpacking a merged group: the members that stay go into one file */
+typedef struct {
+    const ARCH *a;
+    const u8   *keep;
+    FILE *t;
+    int   i, last;                     /* member now, last member            */
+    long  left;                        /* bytes still due for member i       */
+    u32   crc;
+    int   err;
+} REGRP;
+
+static void rg_next(REGRP *g)
+{
+    while (g->i <= g->last && !(g->left = g->a->e[g->i].usize))
+        g->i++;
+    g->crc = 0xFFFFFFFFUL;
+}
+
+static int rg_sink(void *ctx, const u8 *d, long n)
+{
+    REGRP *g = ctx;
+    while (n > 0 && g->i <= g->last && !g->err) {
+        const AENT *e = &g->a->e[g->i];
+        long k = g->left < n ? g->left : n;
+        if (g->keep[g->i]) {
+            if ((long)fwrite(d, 1, k, g->t) != k)
+                g->err = E_WRITE;
+            g->crc = crc32_update(g->crc, d, k);
+        }
+        g->left -= k;
+        d += k;
+        n -= k;
+        if (!g->left) {
+            if (g->keep[g->i] && ((g->crc ^ 0xFFFFFFFFUL ^ e->crc) & 0xFFFFFFFFUL))
+                g->err = E_FORMAT;     /* never pack damaged data as good */
+            g->i++;
+            rg_next(g);
+        }
+    }
+    return g->err;
+}
+
+int lzx_regroup(AW *w, FILE *of, const ARCH *a, int i, int n, const u8 *keep, const char *tmp)
+{
+    const AENT *l = &a->e[i + n - 1];
+    REGRP g;
+    AITEM it;
+    BIN in;
+    BOUT out;
+    u8 h[31 + 255 + 255];
+    long total = 0, stay = 0, pos = 0;
+    int k, hl = 0, lastk = -1, err, m = CM_LZX;
+    u32 c32;
+    unsigned c16;
+    AENT ne;
+    for (k = i; k < i + n; k++) {
+        total += a->e[k].usize;
+        if (keep[k]) {
+            stay += a->e[k].usize;
+            lastk = k;
+        }
+    }
+    if (lastk < 0)
+        return E_OK;                   /* the whole group goes */
+    if (l->method < 0)
+        return E_UNSUP;
+    memset(&it, 0, sizeof it);
+    strcpy(it.path, tmp);
+    strcpy(it.name, l->name);
+    it.size = stay;
+    memset(&g, 0, sizeof g);
+    if (stay) {
+        g.a = a;
+        g.keep = keep;
+        g.i = i;
+        g.last = i + n - 1;
+        if (!(g.t = fopen(tmp, "wb")))
+            return E_WRITE;
+        rg_next(&g);
+        fseek(of, l->off, SEEK_SET);
+        bin_file(&in, of, l->csize);
+        bout_func(&out, rg_sink, &g);
+        err = unpack(l->method, &in, &out, total, w->pg);
+        bout_flush(&out);
+        if (g.err)                     /* why unpacking stopped */
+            err = g.err;
+        else if (!err && g.i <= g.last)
+            err = E_FORMAT;
+        if (fclose(g.t) != 0 && !err)
+            err = E_WRITE;
+        if (err)
+            goto out;
+    }
+    /* their headers, then the data; its packed size is in the last one */
+    err = E_OK;
+    for (k = i; k <= lastk && !err; k++) {
+        const AENT *e = &a->e[k];
+        if (!keep[k])
+            continue;
+        hl = (int)e->hlen;
+        if (hl < 31 || hl > (int)sizeof h) {
+            err = E_FORMAT;
+            break;
+        }
+        fseek(of, e->hdr, SEEK_SET);
+        if (fread(h, 1, hl, of) != (size_t)hl) {
+            err = E_FORMAT;
+            break;
+        }
+        p32(h + 6, 0);
+        if (stay)
+            h[11] = 2;
+        else
+            h[11] = h[12] = 0;         /* only empty files: no group */
+        lzx_hcrc(h, hl);
+        pos = aw_tell(w);
+        err = aw_write(w, h, hl);
+        ne = *e;
+        ne.csize = 0;
+        if (!err && k != lastk)
+            out_ent(w, &ne);
+    }
+    if (!err && stay) {
+        long cs = 0;
+        err = aw_pack(w, &it, &m, 0, &cs, &c32, &c16);
+        if (!err) {
+            p32(h + 6, (u32)cs);
+            lzx_hcrc(h, hl);
+            err = aw_seekpatch(w, pos, h, hl);
+            ne.csize = cs;
+        }
+    }
+    if (!err)
+        out_ent(w, &ne);
+out:
+    if (stay)
+        remove(tmp);
     return err;
 }
 

@@ -87,6 +87,7 @@ static void set_opts(AOPT *o, JOBREQ *q, PROG *pg)
     o->subdirs = (q->aflags & AJ_SUBDIRS) != 0;
     o->paths = (q->aflags & AJ_PATHS) != 0;
     o->nomac = (q->aflags & AJ_NOMAC) != 0;
+    o->delmac = q->op == OP_ARC_DELETE && (q->aflags & AJ_DELMAC) != 0;
     o->level = q->aflags & AJ_FAST ? 1 : q->aflags & AJ_BEST ? 3 : 2;
     o->strip = q->strip[0] ? q->strip : 0;
     o->into = q->into[0] ? q->into : 0;
@@ -177,16 +178,19 @@ static void free_names(char **files, int n)
     free(files);
 }
 
-/* Adding: q->list names the files. Deleting: q->list names the members.
+/* Adding: q->list names the files. Deleting: q->list names the members
+   (none: with AJ_DELMAC, whichever are macOS's own files).
    Adding with q->out set (a rename): out names members to take out in
    the same rewrite. */
 static int do_add(JOBREQ *q, JOBRES *r, PROG *pg)
 {
     AOPT o;
-    char **files, **dels = 0;
-    int n, nd = 0, e;
-    files = read_names(q->list, &n);
-    if (!files && !n)
+    char **files = 0, **dels = 0;
+    int n = 0, nd = 0, e;
+    int mac = q->op == OP_ARC_DELETE && (q->aflags & AJ_DELMAC) != 0;
+    if (!mac)
+        files = read_names(q->list, &n);
+    if (!files && !mac)
         return E_OPEN;
     set_opts(&o, q, pg);
     o.mapr = q->map[0] ? q->map : 0;

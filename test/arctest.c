@@ -2,6 +2,8 @@
  *   arctest l ARCHIVE
  *   arctest x ARCHIVE DEST [-8] [-n]     (-8: act as if DEST were FAT, -n: no paths)
  *   arctest a ARCHIVE FMT FILE...        (FMT zip lha zoo arc lzx tar tgz gz)
+ *   arctest c ARCHIVE                    (clean: macOS's own files out)
+ *   arctest d ARCHIVE MEMBER...          (delete members or folders)
  *   arctest r ARCHIVE OLD NEW [OLD NEW]  (rename members or folders)
  */
 #include <stdio.h>
@@ -57,6 +59,14 @@ int main(int argc, char **argv)
         for (i = 1; i < 9; i++) if (!strcmp(argv[3], f[i])) fmt = i;
         e = arch_add(argv[2], fmt, argv + 4, argc - 4, &o);
         printf("add e=%d ok=%d fail=%d skip=%d\n", e, o.nok, o.nfail, o.nskip);
+        return e != 0;
+    }
+    if (argv[1][0] == 'c' || argv[1][0] == 'd') {
+        o.delmac = argv[1][0] == 'c';
+        o.del = argv + 3;
+        o.ndel = o.delmac ? 0 : argc - 3;
+        e = arch_add(argv[2], AF_NONE, 0, 0, &o);
+        printf("%s e=%d ok=%d fail=%d skip=%d\n", o.delmac ? "clean" : "delete", e, o.nok, o.nfail, o.nskip);
         return e != 0;
     }
     if (argv[1][0] == 'r') {

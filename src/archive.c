@@ -166,18 +166,29 @@ static void make83(const char *name, char *out, int upper, int n);
 void af_make83(const char *part, char *out, int n) { make83(part, out, 1, n); }
 
 /* any part of the path is one of macOS's own files: .DS_Store, an
-   AppleDouble ._name (the resource fork and Finder data, 4 KB each), or
-   the __MACOSX folder the Finder's zip puts them in */
+   AppleDouble ._name (the resource fork and Finder data, 4 KB each), the
+   __MACOSX folder the Finder's zip puts them in, a folder's icon, or what
+   macOS and its file servers keep in a disk's or a share's root. In any
+   case: some archivers change the names' */
+static const char *const mac_names[] = {
+    ".DS_Store", "__MACOSX", "Icon\r", ".AppleDouble", ".AppleDB", ".AppleDesktop",
+    ".LSOverride", ".VolumeIcon.icns", ".apdisk", ".Spotlight-V100", ".Trashes",
+    ".fseventsd", ".TemporaryItems", ".DocumentRevisions-V100", 0
+};
+
 int af_mac_meta(const char *path)
 {
     const char *p = path, *e;
     while (*p) {
         size_t n;
+        int i;
         for (e = p; *e && *e != '/' && *e != '\\'; e++) ;
         n = (size_t)(e - p);
-        if ((n == 9 && !strncmp(p, ".DS_Store", 9)) || (n >= 2 && p[0] == '.' && p[1] == '_') ||
-            (n == 8 && !strncmp(p, "__MACOSX", 8)))
+        if (n >= 2 && p[0] == '.' && p[1] == '_')
             return 1;
+        for (i = 0; mac_names[i]; i++)
+            if (strlen(mac_names[i]) == n && !lc_ncmp(p, mac_names[i], n))
+                return 1;
         p = *e ? e + 1 : e;
     }
     return 0;
@@ -1734,7 +1745,8 @@ static int own_temp(const char *name)
     const char *b = ar_base(name), *dot = strrchr(b, '.');
     if (lc_ncmp(b, "FARC", 4) || !dot || strlen(dot) != 4)
         return 0;
-    return lc_eq(dot, ".LST") || lc_eq(dot, ".MAP") || lc_eq(dot, ".TMP") || lc_eq(dot, ".OLD");
+    return lc_eq(dot, ".LST") || lc_eq(dot, ".MAP") || lc_eq(dot, ".TMP") || lc_eq(dot, ".OLD") ||
+           lc_eq(dot, ".GRP");
 }
 
 static int il_push(ILIST *l, const char *path, const char *name, int dir, long size, u32 dt)
@@ -2018,6 +2030,20 @@ int arch_add(const char *path, int fmt, char **files, int nfiles, AOPT *o)
         err = gz_rename(path, &old, o);
         goto out;
     }
+    if (o->delmac) {                   /* anything to do? if not, no rewrite */
+        int mac = 0;
+        for (k = 0; k < old.n; k++)
+            mac += af_mac_meta(old.e[k].name);
+        if (have_old && !mac) {
+            ar_log(o, "No Mac files in %s", ar_base(path));
+            goto out;
+        }
+        if (have_old && mac == old.n) {
+            ar_log(o, "%s holds nothing but Mac files: left as it is", ar_base(path));
+            err = E_UNSUP;
+            goto out;
+        }
+    }
     if (fmt == AF_GZ && o->ndel) {
         ar_log(o, "A GZ file holds one file: nothing can be deleted from it");
         err = E_UNSUP;
@@ -2096,10 +2122,7 @@ int arch_add(const char *path, int fmt, char **files, int nfiles, AOPT *o)
                     n--;
                 if (!(lc_eq(on, dn) || (strlen(on) > n && on[n] == '/' && !lc_ncmp(on, dn, n))))
                     continue;
-                if (old.e[k].group) {
-                    ar_log(o, "%s is in a merged LZX group: not deleted", on);
-                    o->nskip++;
-                } else if (keep[k]) {
+                if (keep[k]) {
                     keep[k] = 0;
                     drop[ndrop++] = old.e[k].name;
                     ar_log(o, "Deleted %s", on);
@@ -2108,6 +2131,13 @@ int arch_add(const char *path, int fmt, char **files, int nfiles, AOPT *o)
                 break;
             }
         }
+        for (k = 0; o->delmac && k < old.n; k++)
+            if (keep[k] && af_mac_meta(old.e[k].name)) {
+                keep[k] = 0;
+                drop[ndrop++] = old.e[k].name;
+                ar_log(o, "Deleted %s", old.e[k].name);
+                o->nok++;
+            }
         /* renaming: none may take a name another member has */
         if (o->nrn) {
             char **fin = calloc(old.n + 1, sizeof(char *));
@@ -2145,8 +2175,8 @@ int arch_add(const char *path, int fmt, char **files, int nfiles, AOPT *o)
             if (err)
                 goto out;
         }
-    } else if (o->ndel || o->nrn) {
-        ar_log(o, "%s: nothing to %s", ar_base(path), o->ndel ? "delete from" : "rename");
+    } else if (o->ndel || o->delmac || o->nrn) {
+        ar_log(o, "%s: nothing to %s", ar_base(path), !o->nrn ? "delete from" : "rename");
         err = E_OPEN;
         goto out;
     }
@@ -2226,10 +2256,18 @@ int arch_add(const char *path, int fmt, char **files, int nfiles, AOPT *o)
             for (k = 0; k < old.n && !err; k++) {
                 AENT *e = &old.e[k];
                 if (fmt == AF_LZX && e->group) {
-                    int last = k;
+                    int last = k, all;
                     while (last < old.n - 1 && old.e[last].csize == 0 && old.e[last + 1].group)
                         last++;
-                    err = lzx_copy(&w, of, &old, k, last - k + 1);
+                    for (all = k; all <= last && keep[all]; all++) ;
+                    if (all > last)
+                        err = lzx_copy(&w, of, &old, k, last - k + 1);
+                    else {             /* some go: the group packed again */
+                        char gt[300];
+                        strcpy(gt, tmp);
+                        strcpy(gt + strlen(gt) - 3, "GRP");
+                        err = lzx_regroup(&w, of, &old, k, last - k + 1, keep, gt);
+                    }
                     k = last;
                     continue;
                 }

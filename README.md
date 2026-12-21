@@ -58,15 +58,24 @@ runs in its own `fawork.ttp` at nice 19; on TOS it runs inside FArchive.
   work on what is shown; *Show all* takes the filter away.
 - **Delete**: *Edit › Delete...* (Delete key) takes the selected members
   (and everything in a selected folder) out of the archive, which is
-  written again without them. Not for GZ files (one file each), nor
-  members merged into an LZX group.
+  written again without them (an LZX merged group is packed again without
+  them). Not for GZ files (one file each).
+- **Remove Mac files**: *Archive › Remove Mac files...* takes everything
+  macOS leaves behind out of the archive itself, whatever its format, so it
+  is clean for TOS: `.DS_Store`, the `._name` files, `__MACOSX`, folder
+  icons (`Icon` + CR), `.Spotlight-V100`, `.Trashes`, `.fseventsd` and the
+  like, and in a ZIP the Unix owner and time fields macOS adds to each
+  member. The files themselves are copied as they are, and each file removed is listed in the
+  log. An archive without Mac files isn't rewritten; one with nothing else
+  (a GZ of a Mac file, say) is left alone.
 - **Confirm changes** (*Options*, on by default): copying, moving and
   deleting members ask first, in an alert window that doesn't stop
   anything else; so does adding anything that would replace members
   already in the archive (*Replace*, *Keep old* or *Cancel*).
 - **Skip Mac files** (*Options*, on by default): `.DS_Store`, the 4 KB
   `._name` files and the `__MACOSX` folder that macOS puts in archives are
-  left out when extracting and when adding. Without a
+  left out when extracting and when adding (and so are the other files
+  *Remove Mac files...* knows). Without a
   destination folder set, FArchive asks for one first. **Files and
   folders dropped on an archive window are added to it**, as is what
   *Archive › Add files...* picks (no name in the file selector = the folder).
@@ -123,6 +132,7 @@ now, 10 failed, 20 unknown command.
 | `EXTRACT archive [folder]` | extracts it into the folder (or as the settings say, when no folder is given) |
 | `CREATE archive file...` | a new archive of those files and folders; the format from the name: `.ZIP .LZH .ZOO .ARC .LZX .TAR .TGZ .GZ` |
 | `ADD archive file...` | adds them (a new archive if there is none) |
+| `CLEANMAC archive` | takes macOS's own files out of it (any format); `done` is how many |
 | `LIST archive` | RESULT: the members, one a line: `size name` |
 | `LASTRESULT` | the last batch's `"done failed skipped renamed [first error]"` |
 | `VERSION`, `QUIT` | |
@@ -167,7 +177,8 @@ file is needed — menus, dialogs and the icon are built at run time.
 
 `test/arctest` lists (`l`), extracts (`x`, `-8` to act as if the
 destination were a FAT drive, `-n` for no folders, `-s N` for member N
-only) and adds (`a ARCHIVE FMT FILES...`) on the host.
+only), adds (`a ARCHIVE FMT FILES...`), deletes (`d ARCHIVE MEMBERS...`)
+and removes Mac files (`c ARCHIVE`) on the host.
 
 ## Source
 

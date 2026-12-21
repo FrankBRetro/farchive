@@ -223,6 +223,7 @@ static void move_names(struct AWIN *w, char **names, int n, const char *strip, c
 static u8 *aw_sel_snapshot(struct AWIN *w);
 static void aw_sel_done(struct AWIN *w, u8 *before, long oldtop);
 static void fix83(struct AWIN *w);
+static void clean_mac(struct AWIN *w);
 static char find_pat[41];                   /* Archive > Find: what to look for */
 
 static void fa_menu_update(void)
@@ -238,6 +239,7 @@ static void fa_menu_update(void)
     menu_icheck(menu, MI_CONFIRM, cs.confirm);
     menu_ienable(menu, MI_CHECK83, aw_can_extract(t, 0));
     menu_ienable(menu, MI_FIX83, aw_can_extract(t, 0) && aw_editable(t, 0));
+    menu_ienable(menu, MI_CLMAC, aw_can_extract(t, 0) && aw_editable(t, 0));
     /* Archive: Extract selected only with something selected; Extract all
        for any archive that has been read (not a new, empty one) */
     menu_ienable(menu, MI_XSEL, aw_can_extract(t, 1));
@@ -1419,7 +1421,8 @@ static void dlg_close(void)
 
 static const char *op_verb(int op)
 {
-    return op == OP_ARC_LIST ? "Reading" : op == OP_ARC_EXTRACT ? "Extracting" : "Adding to";
+    return op == OP_ARC_LIST ? "Reading" : op == OP_ARC_EXTRACT ? "Extracting" :
+           op == OP_ARC_DELETE ? "Deleting from" : "Adding to";
 }
 
 static void set_total_text(void)
@@ -1538,6 +1541,8 @@ static void start_next(void)
             log_add("Extracting %s to %s", t->path, t->out);
         else if (t->op == OP_ARC_ADD)
             log_add("Adding %d item%s to %s", t->nitems, t->nitems == 1 ? "" : "s", t->path);
+        else if (t->op == OP_ARC_DELETE && (t->setf & AJ_DELMAC))
+            log_add("Removing Mac files from %s", t->path);
         else if (t->op == OP_ARC_DELETE)
             log_add("Deleting %d member%s from %s", t->nitems, t->nitems == 1 ? "" : "s", t->path);
         else if (t->op == OP_ARC_RENAME)
@@ -3225,6 +3230,7 @@ static void do_menu(int title, int item)
     case MI_FLAT:    toggle_flat(top_awin()); break;
     case MI_LIST:    list_contents(top_awin()); break;
     case MI_FIX83:   fix83(top_awin()); break;
+    case MI_CLMAC:   clean_mac(top_awin()); break;
     case MI_RENAME:  do_rename(); break;
     case MI_SELALL:  select_all(top_awin(), 1); break;
     case MI_SELNONE: select_all(top_awin(), 0); break;
@@ -3585,6 +3591,17 @@ static int lw_message(short *msg)
     return 1;
 }
 
+/* a task that takes macOS's own files out of the archive; the job finds
+   them itself, so no window has to be open                          */
+static int queue_cleanmac(const char *arc)
+{
+    TASK *t = task_new(OP_ARC_DELETE, arc);
+    if (!t)
+        return 0;
+    t->setf = AJ_DELMAC;
+    return 1;
+}
+
 /* ------------------------------------------------------------ STREX */
 
 /* The STREX port, FARCHIVE.1 (STREX is the Atari's ARexx): scripts
@@ -3653,7 +3670,8 @@ static long fa_command(void *user, char *line, RxsResult *res)
         char *o;
         long n = 0, cap;
         arg = fa_word(&p);
-        if (!arg || !exists(arg) || !arch_open(&a, arg)) return RXS_RC_ERROR;
+        if (!arg || !exists(arg)) return RXS_RC_ERROR;
+        if (arch_open(&a, arg) != E_OK) { arch_close(&a); return RXS_RC_ERROR; }
         cap = a.n * 270L + 1;
         o = malloc(cap);
         if (!o) { arch_close(&a); return RXS_RC_ERROR; }
@@ -3682,6 +3700,11 @@ static long fa_command(void *user, char *line, RxsResult *res)
             if (n && dest[n - 1] != '\\' && dest[n - 1] != '/') strcat(t->out, "\\");
         } else
             extract_dest(arg, t->out);
+        return fa_go(res);
+    }
+    if (!strcmp(cmd, "CLEANMAC")) {             /* CLEANMAC archive */
+        arg = fa_word(&p);
+        if (!arg || !exists(arg) || !queue_cleanmac(arg)) return RXS_RC_ERROR;
         return fa_go(res);
     }
     if (!strcmp(cmd, "CREATE") || !strcmp(cmd, "ADD")) {   /* archive file [file...] */
@@ -4543,6 +4566,59 @@ static void fix83(struct AWIN *w)
     sprintf(al, "[2][Give %d name%s in|%.30s|8.3 names? (listed in the log)][ Fix |Cancel]",
             nfix, nfix == 1 ? "" : "s", base_name(w->path));
     alert_show(2, al, fix83_answer, f, 0);
+}
+
+/* Archive > Remove Mac files: .DS_Store, the ._name files, __MACOSX and
+   macOS's other files (af_mac_meta) out of the archive, whatever its
+   format; everything else is copied as it is */
+typedef struct { int h; long s; } MACASK;
+
+static void clean_mac_answer(int button, void *ctx)
+{
+    MACASK *m = (MACASK *)ctx;
+    AWIN *w = find_aw_task(m->h, m->s);
+    if (button == 1 && w && !w->busy && queue_cleanmac(w->path)) {
+        TASK *t = &tasks[tn - 1];
+        t->afmt = w->fmt;
+        t->handle = w->handle;
+        t->serial = w->serial;
+        begin();
+    }
+    free(m);
+}
+
+static void clean_mac(struct AWIN *w)
+{
+    MACASK *m;
+    char al[200];
+    int i, n = 0, all = 0;
+    if (!aw_can_extract(w, 0) || !aw_editable(w, 0))
+        return;
+    for (i = 0; i < w->n; i++)
+        if (!(w->e[i].flags & MF_IMPL)) {
+            all++;
+            n += af_mac_meta(w->e[i].name);
+        }
+    if (!n) {
+        log_add("No Mac files in %s", base_name(w->path));
+        alertf("[1][There are no Mac files in|%.30s.][ OK ]", base_name(w->path));
+        return;
+    }
+    if (n == all) {
+        alertf("[1][%.30s|holds nothing but Mac files:|it is left as it is.][ OK ]", base_name(w->path));
+        return;
+    }
+    if (!(m = (MACASK *)calloc(1, sizeof *m)))
+        return;
+    m->h = w->handle;
+    m->s = w->serial;
+    if (!cs.confirm) {
+        clean_mac_answer(1, m);
+        return;
+    }
+    sprintf(al, "[3][Remove %d Mac file%s from|%.30s?|This can't be undone.][Remove|Cancel]",
+            n, n == 1 ? "" : "s", base_name(w->path));
+    alert_show(2, al, clean_mac_answer, m, 0);
 }
 
 typedef struct { int handle; long serial; int full; char old[256]; } RENFOR;

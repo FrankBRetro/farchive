@@ -497,7 +497,7 @@ FA_MENUS = (
          ('mi_rename', '^R'),
          ('-', ''), ('mi_selall', '^S'), ('mi_selnone', '^Z')],
         [('mi_xsel', '^T'), ('mi_xall', '^Y'), ('-', ''), ('mi_find', '^F'), ('mi_fnext', '^G'), ('mi_filter', '^L'),
-         ('mi_flat', '^B'), ('mi_list', '^P'), ('mi_check83', '^K'), ('mi_fix83', '^J'), ('-', ''), ('mi_add', '^A'), ('-', ''), ('mi_close', '^U')],
+         ('mi_flat', '^B'), ('mi_list', '^P'), ('mi_check83', '^K'), ('mi_fix83', '^J'), ('mi_clmac', ''), ('-', ''), ('mi_add', '^A'), ('-', ''), ('mi_close', '^U')],
         [('mi_xdrop', ''), ('mi_folder', ''), ('mi_paths', ''), ('mi_replace', ''),
          ('mi_subdirs', ''), ('mi_83', ''), ('mi_nomac', ''), ('mi_confirm', '')],
     ])

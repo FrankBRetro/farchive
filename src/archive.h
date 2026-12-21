@@ -66,13 +66,15 @@ typedef struct {
     const char *strip;                 /* extracting: this folder in the     */
                                        /* archive left off the members' paths */
     const char *into;                  /* adding: into this folder in it      */
+    int    delmac;                     /* delete macOS's own files (af_mac_meta) */
     PROG  *pg;
     /* results */
     int    nok, nfail, nskip, nren;
 } AOPT;
 
 int  arch_open(ARCH *a, const char *path);     /* list the members */
-/* macOS's own files: .DS_Store, ._name (resource forks), __MACOSX/ */
+/* macOS's own files: .DS_Store, ._name (resource forks), __MACOSX/,
+   and what it keeps in a disk's root (.Spotlight-V100, .Trashes ...) */
 int  af_mac_meta(const char *path);
 /* is one path part a valid 8.3 (TOS / FAT) name? */
 int  af_valid83(const char *part);

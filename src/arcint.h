@@ -76,5 +76,8 @@ int lha_copy(AW *w, FILE *of, const AENT *e);
 int zoo_copy(AW *w, FILE *of, const AENT *e);
 int arcf_copy(AW *w, FILE *of, const AENT *e);
 int lzx_copy(AW *w, FILE *of, const ARCH *a, int i, int n);  /* n members */
+/* a merged group again without the members whose keep[] is 0: unpacked
+   to the file tmp, the ones that stay packed again as one group      */
+int lzx_regroup(AW *w, FILE *of, const ARCH *a, int i, int n, const u8 *keep, const char *tmp);
 
 #endif
